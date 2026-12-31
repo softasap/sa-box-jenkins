@@ -1,33 +1,63 @@
 ---
+# RULE: no play-level become. The role must never inherit global root —
+# role tasks declare become: true individually where they need it.
+# Pre-tasks needing root (apt cache refresh) carry their own become: true,
+# which is NOT inherited by include_role.
 - name: Converge
   hosts: all
 
   pre_tasks:
-    - debug: msg="Pre tasks section for {{ansible_host}}"
+    - name: Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
 
-    - set_fact:
+    - name: Pre tasks debug
+      ansible.builtin.debug:
+        msg: "Pre tasks section for {{ ansible_host }}"
+
+    - name: Set default facts
+      ansible.builtin.set_fact:
         remote_ip_address: "{{ ansible_host }}"
 
-    - include_vars: "playbook_vars.yml"
-    - include_vars: "jenkins_vars.yml"
-    - include_vars: "jenkins_secure_vars.yml"
+    - name: Include default vars
+      ansible.builtin.include_vars:
+        file: "vars/molecule_vars.yml"
 
-  roles:
-     - {
-         role: "sa-box-jenkins",
-         jenkins_domain: "{{my_jenkins_domain}}",
-         jenkins_host: "{{my_jenkins_host}}",
+    # fresh generic boxes (seen on generic/rocky9) self-reboot mid-run when
+    # converge collides with first-boot background activity. rc 124 = still
+    # running after 300s: FAIL — rc 127 (no cloud-init) passes.
+    - name: Wait for cloud-init to settle on freshly created boxes
+      ansible.builtin.shell: timeout 300 cloud-init status --wait
+      changed_when: false
+      register: cloud_init_settle
+      failed_when: cloud_init_settle.rc == 124
 
-         jenkins_admin_user: "{{my_jenkins_admin_user}}",
-         jenkins_admin_password: "{{my_jenkins_admin_password}}",
-         # Admin and deploy users are REQUIRED. Feel free to redefine or amend passwords
+    # cloud images ship months-old apt lists — refresh before the role
+    # installs the JDK and the jenkins package. cache_valid_time keeps
+    # idempotence green; retries ride out unattended-upgrades holding the
+    # dpkg lock.
+    - name: Refresh apt package lists
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 86400
+      become: true
+      retries: 5
+      delay: 30
+      register: apt_refresh
+      until: apt_refresh is not failed
+      when: ansible_pkg_mgr == 'apt'
 
-         jenkins_users: "{{my_jenkins_users}}",
+    - name: Refresh dnf package lists
+      ansible.builtin.command: dnf -y makecache --setopt=metadata_expire=600
+      changed_when: false
+      retries: 3
+      delay: 30
+      register: dnf_refresh
+      until: dnf_refresh is not failed
+      become: true
+      when: ansible_pkg_mgr == 'dnf'
 
-         jenkins_plugins: "{{my_jenkins_plugins}}",
-
-         java_version: "{{my_java_version}}",
-
-         option_serve_over_http: true
-       }
-
+  tasks:
+    - name: Apply role under test
+      ansible.builtin.include_role:
+        name: "{{ role_under_test }}"

@@ -1,0 +1,21 @@
+import jenkins.model.*
+import hudson.security.*
+import hudson.model.User
+def instance = Jenkins.getInstance()
+// Alpine: the setup wizard is suppressed from the very first boot (OpenRC
+// conf.d), so no wizard-created admin exists and the security realm is
+// still None (script console reachable only while access is open).
+// Bootstrap realm + admin account in ONE pass, BEFORE the matrix
+// authorization flips access control on (createAccount does not exist on
+// SecurityRealm$None, and after the realm switch admin basic auth would
+// be rejected, locking the provisioning flow out).
+if (!(instance.getSecurityRealm() instanceof HudsonPrivateSecurityRealm)) {
+    instance.setSecurityRealm(new HudsonPrivateSecurityRealm(false))
+}
+if (User.getById("{{jenkins_admin_user}}", false) == null) {
+    instance.getSecurityRealm().createAccount("{{jenkins_admin_user}}", "{{jenkins_admin_password}}")
+    println "BOOTSTRAP CREATED"
+} else {
+    println "BOOTSTRAP EXISTED"
+}
+instance.save()

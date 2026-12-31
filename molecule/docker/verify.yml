@@ -1,0 +1,114 @@
+---
+# Docker-scenario verify: same GOLD acceptance as the default scenario
+# (version floor, service via systemd, HTTP marker, plugin round-trip,
+# nginx self-signed proxy) minus the restart-proof loop, which stays in
+# the libvirt scenario. Jenkins runs as a normal systemd service in these
+# containers (safe cgroup-v2 recipe).
+- name: Verify sa-box-jenkins installation (docker)
+  hosts: all
+  gather_facts: true
+  become: true
+
+  pre_tasks:
+    - name: Verify | Load role defaults for the version pin
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../defaults/main.yml"
+
+    - name: Verify | Display expected version
+      ansible.builtin.debug:
+        msg: "expecting jenkins >= {{ jenkins_min_version }} on {{ ansible_distribution }} {{ ansible_distribution_version }}"
+
+  tasks:
+    - name: Verify | Collect package facts
+      ansible.builtin.package_facts:
+      register: package_facts
+
+    - name: Verify | Assert jenkins installed
+      ansible.builtin.assert:
+        that:
+          - "'jenkins' in package_facts.ansible_facts.packages"
+        fail_msg: "jenkins package missing"
+        success_msg: "jenkins {{ package_facts.ansible_facts.packages['jenkins'][0].version }} installed"
+
+    - name: Verify | java runs
+      ansible.builtin.command: java -version
+      changed_when: false
+      register: jenkins_java_version
+      failed_when: jenkins_java_version.rc != 0
+
+    - name: Verify | Report observed java version
+      ansible.builtin.debug:
+        msg: "{{ (jenkins_java_version.stderr | default(jenkins_java_version.stdout)).splitlines() | first }}"
+
+    - name: Verify | Collect service facts
+      ansible.builtin.service_facts:
+
+    - name: Verify | Assert jenkins service running
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['jenkins.service'].state == 'running'
+        fail_msg: "jenkins.service is not running"
+        success_msg: "jenkins.service is running"
+
+    - name: Verify | Wait for jenkins HTTP endpoint (first boot can take minutes)
+      ansible.builtin.wait_for:
+        port: "{{ jenkins_port }}"
+        timeout: 900
+        delay: 10
+
+    - name: Verify | Probe jenkins HTTP endpoint (admin authenticated)
+      ansible.builtin.uri:
+        user: "{{ jenkins_admin_user }}"
+        password: "{{ jenkins_admin_password }}"
+        force_basic_auth: true
+        url: "http://127.0.0.1:{{ jenkins_port }}/"
+        status_code: 200
+        follow_redirects: all
+        return_content: true
+      register: jenkins_http
+      no_log: true
+
+    - name: Verify | Assert Jenkins marker in HTTP response
+      ansible.builtin.assert:
+        that:
+          - "'Jenkins' in jenkins_http.content"
+        fail_msg: "HTTP {{ jenkins_http.status }} on :{{ jenkins_port }} without a Jenkins marker"
+        success_msg: "jenkins HTTP endpoint alive ({{ jenkins_http.status }})"
+
+    - name: Verify | Plugins round-trip — list installed plugins via API
+      ansible.builtin.uri:
+        user: "{{ jenkins_admin_user }}"
+        password: "{{ jenkins_admin_password }}"
+        force_basic_auth: true
+        url: "http://127.0.0.1:{{ jenkins_port }}/pluginManager/api/json?tree=plugins[shortName]"
+        return_content: true
+      register: jenkins_verify_plugins
+      no_log: true
+
+    - name: Verify | Assert every default plugin is installed
+      ansible.builtin.assert:
+        that:
+          - item in (jenkins_verify_plugins.json.plugins | map(attribute='shortName') | list)
+        fail_msg: "plugin {{ item }} not visible in pluginManager API"
+        success_msg: "plugin {{ item }} installed"
+      with_items: "{{ jenkins_plugins }}"
+
+    - name: Verify | Probe jenkins through the nginx reverse proxy
+      ansible.builtin.uri:
+        url: "https://127.0.0.1/"
+        status_code: 200
+        follow_redirects: all
+        return_content: true
+        validate_certs: false
+        user: "{{ jenkins_admin_user }}"
+        password: "{{ jenkins_admin_password }}"
+        force_basic_auth: true
+      register: jenkins_proxy_http
+      no_log: true
+
+    - name: Verify | Assert Jenkins marker served through the proxy
+      ansible.builtin.assert:
+        that:
+          - "'Jenkins' in jenkins_proxy_http.content"
+        fail_msg: "https reverse proxy did not serve Jenkins ({{ jenkins_proxy_http.status }})"
+        success_msg: "jenkins alive through nginx reverse proxy (self-signed TLS)"

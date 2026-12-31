@@ -1,0 +1,6 @@
+---
+# molecule default vars for sa-box-jenkins — intentionally light: the role's
+# own defaults (jenkins stock repo-tracked install, https reverse-proxy with
+# the self-signed certificate) are the configuration under test. java_version
+# is set only to trigger the role's java-install branch (legacy gate var).
+java_version: true

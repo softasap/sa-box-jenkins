@@ -1,0 +1,40 @@
+---
+# RULE: no play-level become. Role tasks escalate individually; pre-tasks
+# needing root carry their own become: true (not inherited by include_role).
+- name: Converge
+  hosts: all
+
+  pre_tasks:
+    - name: Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Set default facts
+      ansible.builtin.set_fact:
+        remote_ip_address: "{{ ansible_host }}"
+
+    # geerlingguy images strip manpages; openjdk postinst needs
+    # /usr/share/man/man1 or dpkg configure fails (sa-java precedent).
+    - name: Ensure /usr/share/man/man1 exists (stripped-image deficiency)
+      ansible.builtin.file:
+        path: /usr/share/man/man1
+        state: directory
+        mode: "0755"
+      become: true
+
+    - name: Refresh apt package lists
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 86400
+      become: true
+      retries: 5
+      delay: 30
+      register: apt_refresh
+      until: apt_refresh is not failed
+
+  tasks:
+    - name: Apply role under test
+      ansible.builtin.include_role:
+        name: "{{ role_under_test }}"
+      vars:
+        java_version: true
