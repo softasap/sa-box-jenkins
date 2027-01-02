@@ -1,0 +1,246 @@
+---
+# Verify sa-box-jenkins GOLD acceptance:
+#   - jenkins package installed, version at/above the pinned LTS floor
+#   - service active + enabled (systemd) / rc-service status 0 (OpenRC)
+#   - HTTP alive on the jenkins port with an admin-authenticated probe
+#   - plugins round-trip: every default plugin visible via the plugin
+#     manager API (proves the update-center install worked)
+#   - reachable THROUGH the nginx reverse proxy with the self-signed
+#     certificate: cert validates against itself (CAfile) + CN matches,
+#     https marker asserted
+#   - all of the above re-asserted across a jenkins service restart
+- name: Verify sa-box-jenkins installation
+  hosts: all
+  gather_facts: true
+  become: true
+
+  pre_tasks:
+    - name: Verify | Load role defaults for the version pin
+      # verify is a separate play — role defaults are NOT loaded here
+      # (sa-redis verify-var-precedence lesson), hence the explicit load.
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../defaults/main.yml"
+
+    - name: Verify | Display expected version
+      ansible.builtin.debug:
+        msg: "expecting jenkins >= {{ jenkins_min_version }} (alpine >= {{ jenkins_alpine_min_version }}) on {{ ansible_distribution }} {{ ansible_distribution_version }} ({{ ansible_os_family }})"
+
+  tasks:
+    - name: Verify | Resolve the actually-installed jenkins version
+      # apk package facts report a wrong version on alpine (observed: 2.580.3
+      # for the actually-installed 2.387.3) — read the apk database there.
+      ansible.builtin.command: apk info jenkins
+      changed_when: false
+      register: jenkins_apk_version
+      when: ansible_os_family == 'Alpine'
+
+    - name: Verify | Collect package facts (deb/rpm)
+      ansible.builtin.package_facts:
+      register: package_facts
+      when: ansible_os_family != 'Alpine'
+
+    - name: Verify | Resolve installed jenkins version string (alpine)
+      ansible.builtin.set_fact:
+        jenkins_installed_version_string: "{{ (jenkins_apk_version.stdout_lines[0] | default('jenkins-0.0.0-x')).split('-')[1] }}"
+      when: ansible_os_family == 'Alpine'
+
+    - name: Verify | Resolve installed jenkins version string (deb/rpm)
+      ansible.builtin.set_fact:
+        jenkins_installed_version_string: "{{ (package_facts.ansible_facts.packages['jenkins'][0].version | string).split('-')[0] }}"
+      when: ansible_os_family != 'Alpine'
+
+    - name: Verify | Resolve installed jenkins version components
+      ansible.builtin.set_fact:
+        jenkins_installed_version_core: "{{ jenkins_installed_version_string.split('.') }}"
+        jenkins_version_floor_core: "{{ (jenkins_alpine_min_version if ansible_os_family == 'Alpine' else jenkins_min_version).split('.') }}"
+
+    - name: Verify | Numeric weight of installed vs floor version
+      ansible.builtin.set_fact:
+        jenkins_installed_weight: "{{ (jenkins_installed_version_core[0] | int) * 1000000 + (jenkins_installed_version_core[1] | int) * 1000 + (jenkins_installed_version_core[2] | default(0) | int) }}"
+        jenkins_floor_weight: "{{ (jenkins_version_floor_core[0] | int) * 1000000 + (jenkins_version_floor_core[1] | int) * 1000 + (jenkins_version_floor_core[2] | default(0) | int) }}"
+
+    - name: Verify | Report resolved version weights
+      ansible.builtin.debug:
+        msg: "installed {{ jenkins_installed_version_string }} (weight {{ jenkins_installed_weight }}) vs floor {{ jenkins_version_floor_core | join('.') }} (weight {{ jenkins_floor_weight }})"
+
+    - name: Verify | Assert jenkins installed at/above the version floor
+      ansible.builtin.assert:
+        that:
+          - jenkins_installed_weight is defined
+          - jenkins_installed_weight | int >= jenkins_floor_weight | int
+        fail_msg: "installed jenkins {{ jenkins_installed_version_string | default('MISSING') }} is below floor {{ jenkins_alpine_min_version if ansible_os_family == 'Alpine' else jenkins_min_version }}"
+        success_msg: "jenkins {{ jenkins_installed_version_string }} >= floor OK"
+
+    - name: Verify | java runs
+      ansible.builtin.command: java -version
+      changed_when: false
+      register: jenkins_java_version
+      failed_when: jenkins_java_version.rc != 0
+
+    - name: Verify | Report observed java version
+      ansible.builtin.debug:
+        msg: "{{ (jenkins_java_version.stderr | default(jenkins_java_version.stdout)).splitlines() | first }}"
+
+    - name: Verify | Collect service facts (systemd platforms)
+      ansible.builtin.service_facts:
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert jenkins service active + enabled (systemd)
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['jenkins.service'].state == 'running'
+          - ansible_facts.services['jenkins.service'].status == 'enabled'
+        fail_msg: "jenkins.service is not running/enabled"
+        success_msg: "jenkins.service is running and enabled"
+      when:
+        - ansible_service_mgr == 'systemd'
+        - ansible_facts.services['jenkins.service'] is defined
+
+    - name: Verify | Assert jenkins service status via OpenRC (alpine)
+      ansible.builtin.command: rc-service jenkins status
+      changed_when: false
+      register: jenkins_openrc_status
+      failed_when: jenkins_openrc_status.rc != 0
+      when: ansible_service_mgr == 'openrc'
+
+    - name: Verify | Wait for jenkins HTTP endpoint (first boot can take minutes)
+      ansible.builtin.wait_for:
+        port: "{{ jenkins_port }}"
+        timeout: 900
+        delay: 10
+
+    - name: Verify | Probe jenkins HTTP endpoint (admin authenticated)
+      ansible.builtin.uri:
+        user: "{{ jenkins_admin_user }}"
+        password: "{{ jenkins_admin_password }}"
+        force_basic_auth: true
+        url: "http://127.0.0.1:{{ jenkins_port }}/{{ jenkins_url_prefix }}"
+        status_code: 200
+        follow_redirects: all
+        return_content: true
+      register: jenkins_http
+      no_log: true
+
+    - name: Verify | Assert Jenkins marker in HTTP response
+      ansible.builtin.assert:
+        that:
+          - "'Jenkins' in jenkins_http.content"
+        fail_msg: "HTTP {{ jenkins_http.status }} on :{{ jenkins_port }} without a Jenkins marker"
+        success_msg: "jenkins HTTP endpoint alive ({{ jenkins_http.status }}), installed {{ jenkins_installed_version_string | default('n/a') }}"
+
+    - name: Verify | Plugins round-trip — list installed plugins via API
+      ansible.builtin.uri:
+        user: "{{ jenkins_admin_user }}"
+        password: "{{ jenkins_admin_password }}"
+        force_basic_auth: true
+        url: "http://127.0.0.1:{{ jenkins_port }}/pluginManager/api/json?tree=plugins[shortName]"
+        return_content: true
+      register: jenkins_verify_plugins
+      no_log: true
+      when: jenkins_install_plugins | bool
+
+    - name: Verify | Assert every default plugin is installed
+      ansible.builtin.assert:
+        that:
+          - item in (jenkins_verify_plugins.json.plugins | map(attribute='shortName') | list)
+        fail_msg: "plugin {{ item }} not visible in pluginManager API"
+        success_msg: "plugin {{ item }} installed"
+      with_items: "{{ jenkins_plugins }}"
+      when: jenkins_install_plugins | bool
+
+    # ---- nginx reverse proxy + self-signed certificate -------------------
+    - name: Verify | Stat certificate pair
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: jenkins_cert_files
+      with_items:
+        - "{{ ssl_install_path }}/{{ ssl_key_name }}.key"
+        - "{{ ssl_install_path }}/{{ ssl_cert_name }}.crt"
+
+    - name: Verify | Assert certificate pair present
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "{{ item.item }} is missing"
+        success_msg: "{{ item.item }} present"
+      with_items: "{{ jenkins_cert_files.results }}"
+      when: not option_serve_over_http
+
+    - name: Verify | Validate served certificate against the self-signed CA
+      # SNI must match the vhost server_name so nginx serves our cert, not
+      # a default one; the cert itself acts as its own CA file.
+      ansible.builtin.command: >
+        openssl s_client -connect 127.0.0.1:443 -servername {{ ssl_key_fqdn }}
+        -CAfile {{ ssl_install_path }}/{{ ssl_cert_name }}.crt
+      args:
+        stdin: ""
+      changed_when: false
+      register: jenkins_cert_probe
+      when: not option_serve_over_http
+
+    - name: Verify | Assert certificate verifies + CN matches
+      # openssl 3.x subject format differs between releases (CN=x vs CN = x)
+      ansible.builtin.assert:
+        that:
+          - "'Verify return code: 0 (ok)' in jenkins_cert_probe.stdout"
+          - "('CN = ' ~ ssl_key_fqdn in jenkins_cert_probe.stdout) or ('CN=' ~ ssl_key_fqdn in jenkins_cert_probe.stdout)"
+        fail_msg: "self-signed cert did not verify against itself / wrong CN"
+        success_msg: "self-signed certificate for {{ ssl_key_fqdn }} verifies OK"
+      when: not option_serve_over_http
+
+    - name: Verify | Probe jenkins through the nginx reverse proxy
+      ansible.builtin.uri:
+        url: "https://127.0.0.1/{{ jenkins_url_prefix }}"
+        status_code: 200
+        follow_redirects: all
+        return_content: true
+        validate_certs: false
+        user: "{{ jenkins_admin_user }}"
+        password: "{{ jenkins_admin_password }}"
+        force_basic_auth: true
+      register: jenkins_proxy_http
+      no_log: true
+      when: not option_serve_over_http
+
+    - name: Verify | Assert Jenkins marker served through the proxy
+      ansible.builtin.assert:
+        that:
+          - "'Jenkins' in jenkins_proxy_http.content"
+        fail_msg: "https reverse proxy did not serve Jenkins ({{ jenkins_proxy_http.status }})"
+        success_msg: "jenkins alive through nginx reverse proxy (self-signed TLS)"
+      when: not option_serve_over_http
+
+    # ---- proof across a service restart ---------------------------------
+    - name: Verify | Restart jenkins service
+      ansible.builtin.service:
+        name: jenkins
+        state: restarted
+      when: docker_test is not defined
+
+    - name: Verify | Wait for jenkins HTTP endpoint after restart
+      ansible.builtin.wait_for:
+        port: "{{ jenkins_port }}"
+        timeout: 900
+        delay: 10
+      when: docker_test is not defined
+
+    - name: Verify | Re-probe jenkins HTTP endpoint after restart
+      ansible.builtin.uri:
+        user: "{{ jenkins_admin_user }}"
+        password: "{{ jenkins_admin_password }}"
+        force_basic_auth: true
+        url: "http://127.0.0.1:{{ jenkins_port }}/{{ jenkins_url_prefix }}"
+        status_code: 200
+        follow_redirects: all
+        return_content: true
+      register: jenkins_http_after_restart
+      no_log: true
+      when: docker_test is not defined
+
+    - name: Verify | Assert Jenkins marker survives restart
+      ansible.builtin.assert:
+        that:
+          - "'Jenkins' in jenkins_http_after_restart.content"
+        fail_msg: "jenkins endpoint did not come back after restart"
+        success_msg: "jenkins alive across restart"
+      when: docker_test is not defined

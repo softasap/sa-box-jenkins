@@ -1,0 +1,4 @@
+roles:
+  - name: softasap.sa-box-jenkins
+    src: https://github.com/softasap/sa-box-jenkins.git
+    version: master

@@ -1,4 +1,20 @@
 ---
-- name: restart jenkins
-  service: name=jenkins state=restarted
-  become: yes
+- name: Restart jenkins
+  ansible.builtin.service:
+    name: jenkins
+    state: restarted
+  become: true
+  listen: restart jenkins
+
+- name: Wait for the jenkins port after restart
+  ansible.builtin.wait_for:
+    port: "{{ jenkins_port }}"
+    delay: 20
+    timeout: 300
+  listen: restart jenkins
+
+- name: Reload nginx
+  ansible.builtin.service:
+    name: nginx
+    state: reloaded
+  become: true

@@ -1,219 +1,312 @@
 #
 # Credits: https://raw.githubusercontent.com/StarterSquad/prudentia/develop/prudentia/tasks/nginx.yml
-# based on, but refactored and improved.
+# based on, but refactored and improved. Upgraded to FQCN + package module
+# per family; the nginx.org upstream repo keeps the install distro-trackable
+# but current (stable branch).
 #
 
 ---
-  - name: Nginx | Check if is present
-    command: test -x /usr/sbin/nginx
-    ignore_errors: yes
-    register: nginx_present
-    changed_when: false
-    tags: nginx
+- name: Nginx | Check if is present
+  ansible.builtin.command: test -x /usr/sbin/nginx
+  ignore_errors: true
+  register: nginx_present
+  changed_when: false
+  tags: nginx
 
-  - block:
+- name: Nginx | Get acl dependency (ansible unprivileged user operations magic)
+  ansible.builtin.package:
+    name: acl
+    state: present
+  retries: 3
+  register: result
+  until: result is not failed
+  become: true
+  tags:
+    - nginx
 
-    - name: Nginx | Install (apk)
-      apk: update_cache=yes state=present name=nginx
+- name: Nginx | Install from nginx.org (Debian family)
+  when:
+    - ansible_os_family == "Debian"
+    - nginx_present is failed
+  block:
+
+    - name: Nginx | Ensure gnupg present (apt_repository prerequisite)
+      ansible.builtin.package:
+        name: gnupg
+        state: present
       retries: 3
       register: result
       until: result is not failed
-      when: nginx_present is failed
-      tags: nginx
-      become: yes
-
-    - name: Nginx | Install (apk)
-      apk: state=present name=acl
-      retries: 3
-      register: result
-      until: result is not failed
-      when: nginx_present is failed
-      tags: nginx
-      become: yes
-
-
-    when: ansible_os_family == "Alpine"
-
-
-  - block:
-
-    - name:  Nginx |  Get acl dependency (ansible unprivileged user operations magic)
-      package: name="acl" state="present"
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
+      become: true
       tags:
         - nginx
 
-    - name: Nginx | Add GPG key to apt keyring
-      apt_key: url=http://nginx.org/keys/nginx_signing.key state=present
+    # raw armored key in signed-by is ignored by apt ("unsupported filetype"
+    # → NO_PUBKEY on every nginx.org suite, incl. resolute); dearmor it into
+    # a proper .gpg keyring like the sa-nginx reference
+    - name: Nginx | Fetch nginx signing key
+      ansible.builtin.get_url:
+        url: http://nginx.org/keys/nginx_signing.key
+        dest: /tmp/nginx_signing.key
+        mode: "0644"
       retries: 3
       register: result
       until: result is not failed
-      when: nginx_present is failed
-      become: yes
+      become: true
+      tags:
+        - nginx
+
+    - name: Nginx | Dearmor nginx signing key into apt keyring
+      ansible.builtin.command:
+        cmd: gpg --dearmor -o /usr/share/keyrings/nginx-archive-keyring.gpg /tmp/nginx_signing.key
+        creates: /usr/share/keyrings/nginx-archive-keyring.gpg
+      become: true
       tags:
         - nginx
 
     - name: Nginx | Add Debian apt repository
-      apt_repository: repo="deb http://nginx.org/packages/debian/ {{ ansible_distribution_release }} nginx"
-      when: ansible_os_family == "Debian" and ansible_distribution != "Ubuntu" and nginx_present is failed
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] http://nginx.org/packages/debian {{ ansible_distribution_release }} nginx"
+      when: ansible_distribution != "Ubuntu"
       tags: nginx
-      become: yes
+      become: true
 
     - name: Nginx | Add Ubuntu apt repository
-      apt_repository: repo="deb http://nginx.org/packages/ubuntu/ {{ ansible_distribution_release }} nginx"
-      when: ansible_distribution == "Ubuntu" and nginx_present is failed
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] http://nginx.org/packages/ubuntu {{ ansible_distribution_release }} nginx"
+      when: ansible_distribution == "Ubuntu"
       tags: nginx
-      become: yes
+      become: true
 
     - name: Nginx | Install (apt)
-      apt: update-cache=yes force=yes state=present pkg=nginx
-      retries: 3
-      register: result
-      until: result is not failed
-      when: nginx_present is failed
-      tags: nginx
-      become: yes
-    when: ansible_os_family == "Debian"
-
-  - block:
-
-    - name:  Nginx |  Get acl dependency (ansible unprivileged user operations magic)
-      package: name="acl" state="present"
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
-      tags:
-        - nginx
-
-    - name: Nginx | Add  RPM official nginx key
-      rpm_key: key=http://nginx.org/keys/nginx_signing.key
-      retries: 3
-      register: result
-      until: result is not failed
-      when: ansible_distribution == 'RedHat' or ansible_distribution == 'CentOS'
-      tags: nginx
-      become: yes
-
-    - name: Nginx | add YUM official nginx repository
-      template: src="{{ role_dir }}/templates/nginx/nginx.repo.j2" dest=/etc/yum.repos.d/nginx.repo
-      when: ansible_distribution == 'RedHat' or ansible_distribution == 'CentOS'
-      tags: nginx
-      become: yes
-
-    - name: Nginx | Install (OS specific yum/dng)
-      package: state=present name=nginx
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 86400
+        force: true
+        state: present
+        pkg: nginx
       retries: 3
       register: result
       until: result is not failed
       tags: nginx
-      become: yes
+      become: true
 
-    when: ansible_distribution == 'RedHat' or ansible_distribution == 'CentOS' or ansible_distribution == 'Fedora'
+- name: Nginx | Install from nginx.org (RedHat family)
+  when:
+    - ansible_os_family == "RedHat"
+    - nginx_present is failed
+  block:
 
+    - name: Nginx | Add RPM official nginx key
+      ansible.builtin.rpm_key:
+        key: http://nginx.org/keys/nginx_signing.key
+      retries: 3
+      register: result
+      until: result is not failed
+      tags: nginx
+      become: true
 
-  - name: Nginx | Create sites available/enabled directories
-    file: path={{ item }} state=directory mode=0755
-    with_items:
-      - /etc/nginx/sites-available
-      - /etc/nginx/sites-enabled
-    become: yes
-    tags:
-      - nginx
+    - name: Nginx | Add YUM official nginx repository
+      ansible.builtin.template:
+        src: "{{ role_dir }}/templates/nginx/nginx.repo.j2"
+        dest: /etc/yum.repos.d/nginx.repo
+        mode: "0644"
+      tags: nginx
+      become: true
 
+    - name: Nginx | Install (yum/dnf)
+      ansible.builtin.package:
+        state: present
+        name: nginx
+      retries: 3
+      register: result
+      until: result is not failed
+      tags: nginx
+      become: true
 
-  - name: Nginx | Configure include sites-enabled
-    lineinfile:
-      dest: /etc/nginx/nginx.conf
-      regexp: ".*sites-enabled.*"
-      line: "    include /etc/nginx/sites-enabled/*;"
-      insertbefore: "}"
-      state: present
-    become: yes
-    tags:
-      - nginx
+- name: Nginx | Install (Alpine)
+  ansible.builtin.package:
+    name: nginx
+    state: present
+  retries: 3
+  register: result
+  until: result is not failed
+  when:
+    - ansible_os_family == "Alpine"
+    - nginx_present is failed
+  tags: nginx
+  become: true
 
-  - name: Nginx | Disable default site
-    file: path="{{ item }}" state=absent
-    with_items:
-      - /etc/nginx/default.conf
-      - /etc/nginx/conf.d/default.conf
-    when:  nginx_present is failed
-    become: yes
-    tags:
-      - nginx
+- name: Nginx | Create sites available/enabled directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  with_items:
+    - /etc/nginx/sites-available
+    - /etc/nginx/sites-enabled
+  become: true
+  tags:
+    - nginx
 
+- name: Nginx | Configure include sites-enabled
+  ansible.builtin.lineinfile:
+    dest: /etc/nginx/nginx.conf
+    regexp: ".*sites-enabled.*"
+    line: "    include /etc/nginx/sites-enabled/*;"
+    insertbefore: "}"
+    state: present
+  notify: Reload nginx
+  become: true
+  tags:
+    - nginx
 
-  - name: Nginx | Uncomment server_names_hash_bucket_size
-    lineinfile:
-      dest: /etc/nginx/nginx.conf
-      regexp: "^(\\s*)#\\s*server_names_hash_bucket_size"
-      line: "\\1server_names_hash_bucket_size 64;"
-      backrefs: yes
-    become: yes
-    tags:
-      - nginx
+- name: Nginx | Disable default site
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  with_items:
+    - /etc/nginx/default.conf
+    - /etc/nginx/conf.d/default.conf
+    - /etc/nginx/http.d/default.conf
+  become: true
+  tags:
+    - nginx
 
-  - name: Nginx | Patch basic settings /etc/nginx/nginx.conf
-    lineinfile:
-      dest: /etc/nginx/nginx.conf
-      regexp: "{{ item.regexp }}"
-      line: "{{ item.line }}"
-      insertbefore: "{{ item.insertbefore | default(omit) }}"
-      insertafter: "{{ item.insertafter | default(omit) }}"
-      backrefs: "{{ item.backrefs | default(omit) }}"
-    with_items: "{{ nginx_conf_properties | default([]) }}"
-    become: yes
-    tags:
-     - nginx
+- name: Nginx | Uncomment server_names_hash_bucket_size
+  ansible.builtin.lineinfile:
+    dest: /etc/nginx/nginx.conf
+    regexp: '^(\\s*)#\\s*server_names_hash_bucket_size'
+    line: '\1server_names_hash_bucket_size 64;'
+    backrefs: true
+  become: true
+  tags:
+    - nginx
 
-  - name: Nginx | Create snippets directory
-    file: path={{ item }} state=directory mode=0755
-    with_items:
-      - /etc/nginx/snippets
-    become: yes
-    tags:
-      - nginx
+- name: Nginx | Patch basic settings /etc/nginx/nginx.conf
+  ansible.builtin.lineinfile:
+    dest: /etc/nginx/nginx.conf
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+    insertbefore: "{{ item.insertbefore | default(omit) }}"
+    insertafter: "{{ item.insertafter | default(omit) }}"
+    backrefs: "{{ item.backrefs | default(omit) }}"
+  with_items: "{{ nginx_conf_properties | default([]) }}"
+  become: true
+  tags:
+    - nginx
 
-  - name: Nginx | Put default snippets there
-    copy:
-      src: "{{ role_dir }}/files/snippets/{{ item }}"
-      dest: "/etc/nginx/snippets/{{ item }}"
-      owner: root
-      group: root
-      mode: u=rw,g=r,o=r
-    with_items:
-      - fastcgi.conf
-      - fastcgi_params
-      - uwsgi_params
-    become: yes
-    tags:
-      - nginx
+- name: Nginx | Create snippets directory
+  ansible.builtin.file:
+    path: /etc/nginx/snippets
+    state: directory
+    mode: "0755"
+  become: true
+  tags:
+    - nginx
 
-  - name: Nginx | Add nginx user to additional groups, if needed
-    user: name='nginx' groups="{{ item }}" append=yes
-    with_items: "{{ nginx_groups | default([]) }}"
-    become: yes
-    tags:
-      - nginx
+- name: Nginx | Put default snippets there
+  ansible.builtin.copy:
+    src: "{{ role_dir }}/files/snippets/{{ item }}"
+    dest: "/etc/nginx/snippets/{{ item }}"
+    owner: root
+    group: root
+    mode: u=rw,g=r,o=r
+  with_items:
+    - fastcgi.conf
+    - fastcgi_params
+    - uwsgi_params
+  become: true
+  tags:
+    - nginx
 
-  - name: Nginx | custom log files workaround - allow nginx user to write files into /var/log/nginx but not read
-    acl:
-      path: /var/log/nginx
-      entity: nginx
-      etype: user
-      permissions: wx
-      state: present
-    become: yes
-    tags:
-      - nginx
+- name: Nginx | Add nginx user to additional groups, if needed
+  ansible.builtin.user:
+    name: nginx
+    groups: "{{ item }}"
+    append: true
+  with_items: "{{ nginx_groups | default([]) }}"
+  become: true
+  tags:
+    - nginx
 
-  - name: Nginx | Reload configuration
-    service: name=nginx state=restarted enabled=yes
-    when: nginx_present is failed and docker_test is not defined
-    become: yes
-    tags:
-      - nginx
+- name: Nginx | custom log files workaround - allow nginx user to write files into /var/log/nginx but not read
+  ansible.posix.acl:
+    path: /var/log/nginx
+    entity: nginx
+    etype: user
+    permissions: wx
+    state: present
+  become: true
+  tags:
+    - nginx
+
+# SELinux-enforcing EL (generic/rocky9): nginx may not open outbound
+# connections by default — the reverse proxy gets 502 on the jenkins
+# upstream while direct :8080 probes work (getenforce-based detection
+# avoids the python3-libselinux dependency for the fact).
+- name: Nginx | Detect SELinux mode (EL)
+  ansible.builtin.command: getenforce
+  register: nginx_selinux_mode
+  changed_when: false
+  failed_when: false
+  when: ansible_os_family == 'RedHat'
+  tags:
+    - nginx
+
+- name: Nginx | Install python3-libsemanage (seboolean dependency, EL)
+  ansible.builtin.package:
+    name: python3-libsemanage
+    state: present
+  retries: 3
+  register: result
+  until: result is not failed
+  when:
+    - ansible_os_family == 'RedHat'
+    - nginx_selinux_mode.stdout | default('') == 'Enforcing'
+  become: true
+  tags:
+    - nginx
+
+- name: Nginx | Allow nginx outbound connections (SELinux enforcing)
+  ansible.posix.seboolean:
+    name: httpd_can_network_connect
+    state: true
+    persistent: true
+  when:
+    - ansible_os_family == 'RedHat'
+    - nginx_selinux_mode.stdout | default('') == 'Enforcing'
+  become: true
+  tags:
+    - nginx
+
+- name: Nginx | Restart configuration (systemd/sysv, first install only)
+  ansible.builtin.service:
+    name: nginx
+    state: restarted
+    enabled: true
+  when:
+    - nginx_present is failed
+    - docker_test is not defined
+  become: true
+  tags:
+    - nginx
+
+- name: Nginx | Restart configuration (OpenRC guarded command, first install only)
+  # ansible.builtin.service lies about changed on OpenRC custom init scripts
+  # (sa-bamboo lesson); nginx is installed once, so the guard keeps
+  # idempotence green while still enabling + starting it on first install.
+  ansible.builtin.shell: |
+    rc-update add nginx default
+    rc-service nginx restart
+  args:
+    executable: /bin/sh
+  when:
+    - ansible_service_mgr == 'openrc'
+    - nginx_present is failed
+  become: true
+  tags:
+    - nginx
+  # the block legitimately changes the box (rc-update add + service restart
+  # on first install); explicit marker, not an accidental change
+  changed_when: true

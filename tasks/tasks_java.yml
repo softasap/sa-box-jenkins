@@ -1,53 +1,21 @@
 ---
-  - block:
+# Legacy logic kept: install a distro-tracked JDK, but version-aware —
+# the legacy java 7/8 family defaults are dead (webupd8 era). Jenkins LTS
+# 2.5xx runs on Java 17/21; the flat 21 family map covers the whole current
+# matrix (see vars/main.yml for the reasoning).
+- name: Java | Resolve java package per family
+  ansible.builtin.set_fact:
+    java_package: "{{ __jenkins_java_packages_debian[ansible_distribution_major_version]
+      | default(__jenkins_java_packages[ansible_os_family]) }}"
+  when: java_package is not defined
 
-    - block:
-
-        - name: Set 8 defaults
-          set_fact:
-            java_package: "java-1.8.0-openjdk"
-
-      when: ansible_distribution == 'Fedora'
-
-    - block:
-
-        - name: Set 7 defaults
-          set_fact:
-            java_package: "java-1.7.0-openjdk"
-          when: ansible_distribution_version.split('.')[0] in ['6']
-
-        - name: Set 8 defaults
-          set_fact:
-            java_package: "java-1.8.0-openjdk"
-          when: ansible_distribution_version.split('.')[0] in ['7']
-
-      when: ansible_os_family == 'RedHat'
-
-    - block:
-
-        - name: Set 7 defaults
-          set_fact:
-            java_package: "openjdk-7-jdk"
-          when: ansible_distribution_version.split('.')[0] in ['12', '14']
-
-        - name: Set 8 defaults
-          set_fact:
-            java_package: "openjdk-8-jdk"
-          when: ansible_distribution_version.split('.')[0] in ['16']
-
-        - name: Set 11 defaults
-          set_fact:
-            java_package: "openjdk-11-jdk"
-          when: ansible_distribution_version.split('.')[0] in ['18']
-
-      when: ansible_os_family == 'Debian' and ansible_distribution == 'Ubuntu'
-
-    when: java_package is not defined
-
-  - name: Java | Install package
-    package:
-      name: "{{ java_package }}"
-      state: present
-    become: yes
-    tags:
-      - java
+- name: Java | Install package
+  ansible.builtin.package:
+    name: "{{ java_package }}"
+    state: present
+  retries: 3
+  register: result
+  until: result is not failed
+  become: true
+  tags:
+    - java

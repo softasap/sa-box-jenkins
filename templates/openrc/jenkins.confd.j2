@@ -1,0 +1,10 @@
+JENKINS_HOME="/var/lib/jenkins"
+# wizard suppressed from the very first boot on OpenRC (no initial-admin
+# flow to consume) — the admin account is provisioned through the script
+# console by the users flow instead
+JENKINS_JAVA_OPTIONS="{{ jenkins_java_args }}"
+JENKINS_PORT="{{ jenkins_port }}"
+JENKINS_ARGS=""
+JENKINS_USER=jenkins
+JENKINS_PIDFILE="/var/run/jenkins.pid"
+JENKINS_WAR="/usr/share/webapps/jenkins/jenkins.war"

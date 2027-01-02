@@ -1,7 +1,24 @@
 sa-box-jenkins
 ==============
 
-[![Build Status](https://travis-ci.org/softasap/sa-box-jenkins.svg?branch=master)](https://travis-ci.org/softasap/sa-box-jenkins)
+Basic role for a ready to use Jenkins CI server installation, with set of optional bundled plugins, nginx reverse proxy and self-signed TLS.
+
+Role installs a distro-tracked JDK (OpenJDK 21 family map), adds the
+official Jenkins package repository (debian-stable / redhat-stable, current
+`jenkins.io-2023.key` signing key), installs the `jenkins` package
+(current LTS line — verified 2.580.3 on the package repos as of
+2026-12-30; Alpine uses the distro community package), suppresses the
+setup wizard, provisions the admin + extra users through the Jenkins
+script console, installs the plugin set via the update-center HTTP API,
+and (by default) puts Jenkins behind an nginx reverse proxy with a
+self-signed certificate.
+
+> **Version note**: the legacy role tracked the 2016-era Jenkins 2.x
+> packaging (Java 8 / webupd8 era). The install stays repo-tracked
+> (`package: name=jenkins` from the official Jenkins repositories); the
+> `jenkins_min_version` default is the LTS floor asserted by the molecule
+> verifier (`2.580.3` on deb/rpm paths, `2.440.3` on the Alpine
+> distro-tracked package). Override if you track a different line.
 
 Example of usage:
 
@@ -29,29 +46,26 @@ If you haven't had a chance to try Jenkins earlier, feel free to use tutorial be
 ## Manual installation
 In order to install Jenkins, we will need:
  - Unix system.  I would recommend debian based, like ubuntu server LTS
- - Java runtime environment installed. I usually use Java 8
+ - Java runtime environment installed. Current Jenkins LTS line runs on OpenJDK 17 or 21; this role installs a distro-tracked OpenJDK 21
  - Get base Jenkins setup
  - Install necessary plugins
  - Put behind web server.
 
  ### Install Java
- Easist way to install Java, is using apt-get package manager
+ Easist way to install Java, is using apt-get package manager (the legacy webupd8 PPA is long dead; Oracle Java 8 is unsupported for modern Jenkins):
 ```
-sudo apt-get install python-software-properties
-sudo add-apt-repository ppa:webupd8team/java
-sudo apt-get update
-```
-Once you added ppa above, you can install java with the following command:
-```
-sudo apt-get install oracle-java8-installer
+sudo apt-get install openjdk-21-jdk
 ```
 
 ### Get base Jenkins setup
 You will need to execut series of the commands, namely: add jenkins signing key,
 register jenkins apt sources, update package lists, and install Jenkins package.
 ```
-wget -q -O - http://pkg.jenkins-ci.org/debian/jenkins-ci.org.key | sudo apt-key add -
-sudo echo deb http://pkg.jenkins-ci.org/debian binary/ > /etc/apt/sources.list.d/jenkins.list
+sudo wget -O /usr/share/keyrings/jenkins-keyring.asc \
+  https://pkg.jenkins.io/debian-stable/jenkins.io-2023.key
+echo "deb [signed-by=/usr/share/keyrings/jenkins-keyring.asc] \
+  https://pkg.jenkins.io/debian-stable binary/" | sudo tee \
+  /etc/apt/sources.list.d/jenkins.list > /dev/null
 sudo apt-get update
 sudo apt-get install jenkins
 ```
@@ -102,12 +116,14 @@ Supports popular git version control system
 This plugin builds pull requests in github. Must have, if your software development life cycle includes deploying pull requests
 to PR environment to test.
 Plugin page:  https://wiki.jenkins-ci.org/display/JENKINS/GitHub+pull+request+builder+plugin
+**Deprecated upstream (last release 2021) and dropped from the role defaults — use the maintained github-branch-source flow instead.**
 - greenballs The most funny plugin - changes Jenkins to use green balls instead of blue for successful builds
  Plugin page: https://wiki.jenkins-ci.org/display/JENKINS/Green+Balls
 
 - hipchat
 This plugin allows your team to setup build notifications to be sent to HipChat rooms.To enable notifications add "HipChat Notifications" as a post-build step.
 Plugin page:  https://wiki.jenkins-ci.org/display/JENKINS/HipChat+Plugin
+**HipChat the service is discontinued; plugin unmaintained since 2018 — dropped from the role defaults, use the Slack plugin.**
 - junit
 Allows JUnit-format test results to be published. Note: number of tools, including Karma, PhpUNIT & other tools allow to publish test results in a JUnit format. Thus this is must have plugin for unit test flows.
 Plugin page: https://wiki.jenkins-ci.org/display/JENKINS/JUnit+Plugin
@@ -239,7 +255,11 @@ You need to override:
 YOu can override:
 
 ```
-- java_version - your Java choice (6,7,8 supported)
+- java_version - set (to any value) to trigger the distro JDK install branch; the package comes from the per-family map (OpenJDK 21 on Ubuntu/Debian/rocky, openjdk21-jre-headless on Alpine)
+
+jenkins_version / jenkins_min_version - LTS floor asserted by tests (2.580.3 deb/rpm, 2.440.3 alpine)
+
+jenkins_port: 8080
 
 jenkins_user: jenkins
 jenkins_authorized_keys:
@@ -270,26 +290,32 @@ jenkins_users:
 
 ```
 jenkins_plugins:
-  - bitbucket # https://wiki.jenkins-ci.org/display/JENKINS/BitBucket+Plugin
-  - bitbucket-pullrequest-builder
-  - blueocean # https://wiki.jenkins-ci.org/display/JENKINS/Blue+Ocean+Plugin 
-  - copyartifact # https://wiki.jenkins-ci.org/display/JENKINS/Copy+Artifact+Plugin
-  - credentials # https://wiki.jenkins-ci.org/display/JENKINS/Credentials+Plugin
-  - environment-script # https://wiki.jenkins-ci.org/display/JENKINS/Environment+Script+Plugin
+  - bitbucket
+  - blueocean
+  - copyartifact
+  - credentials
+  - environment-script
   - git
-  - ghprb # https://wiki.jenkins-ci.org/display/JENKINS/GitHub+pull+request+builder+plugin
-  - greenballs # https://wiki.jenkins-ci.org/display/JENKINS/Green+Balls
-  - hipchat # https://wiki.jenkins-ci.org/display/JENKINS/HipChat+Plugin
-  - junit # https://wiki.jenkins-ci.org/display/JENKINS/JUnit+Plugin
-  - matrix-auth # https://wiki.jenkins-ci.org/display/JENKINS/Matrix+Authorization+Strategy+Plugin
-  - matrix-project #https://wiki.jenkins-ci.org/display/JENKINS/Matrix+Project+Plugin
-  - parameterized-trigger #https://wiki.jenkins-ci.org/display/JENKINS/Parameterized+Trigger+Plugin
-  - rebuild # https://wiki.jenkins-ci.org/display/JENKINS/Rebuild+Plugin
+  - junit
+  - matrix-auth
+  - matrix-project
+  - parameterized-trigger
+  - rebuild
   - ssh
-  - slack # https://wiki.jenkins-ci.org/display/JENKINS/Slack+Plugin 
-  - s3 # https://wiki.jenkins-ci.org/display/JENKINS/S3+Plugin
-  - throttle-concurrents #https://wiki.jenkins-ci.org/display/JENKINS/Throttle+Concurrent+Builds+Plugin
+  - slack
+  - s3
+  - throttle-concurrents
 ```
+
+Dropped from the legacy defaults (unmaintained upstream, verified live on
+plugins.jenkins.io 2026-12-30): `bitbucket-pullrequest-builder` (2019),
+`ghprb` (2021), `hipchat` (2018, service discontinued), `modernstatus`
+(2021). Add them back via the `jenkins_plugins` override if your build
+flow still needs them.
+
+Plugin installation is controlled by `jenkins_install_plugins` (default:
+enabled everywhere except Alpine — the distro-tracked Alpine core cannot
+load the current rolling update-center plugin set; see defaults/main.yml).
 
 ## Code in action
 
@@ -304,6 +330,26 @@ Running is as simple as
 Welcome to the world of continious integration & deployment.
 
 
+
+Development / testing
+---------------------
+
+Molecule tests run through the repository Poetry environment:
+
+```bash
+poetry install
+make molecule-libvirt            # default scenario: ubuntu2404, debian13,
+                                 # rocky9, alpine319 (libvirt/KVM, 4096MB VMs)
+make molecule-docker             # docker scenario: ubuntu2404 + ubuntu2604
+```
+
+The default scenario verifies the full GOLD acceptance: package at/above
+the LTS version floor, service active + enabled, Jenkins HTTP marker on
+the jenkins port with admin-authenticated probes, every default plugin
+visible via the pluginManager API, and Jenkins served through the nginx
+reverse proxy with the self-signed certificate (cert validates against
+itself + CN match) — all asserted across a jenkins service restart. The
+docker scenario proves the same set minus the restart loop.
 
 Usage with ansible galaxy workflow
 ----------------------------------
@@ -328,6 +374,21 @@ Please adjust the path accordingly.
 
 # History of changes
 
+Migrat. 2026-12-30: role migrated to the current sa-A-sample boilerplate
+(Poetry env, molecule libvirt + docker scenarios, FQCN). Dropped: the dead
+Travis CI setup (`.travis.yml`, 20 per-distro `tests/Dockerfile.*` images,
+`initctl_faker`/`setup` harness), the pipenv environment (replaced by
+Poetry), the dead `templates/java/get_java.py.j2` Oracle-Java scraper
+(unreferenced), and the legacy prudentia `box-example` flow (`.projmodules`,
+`init.sh`, hardcoded host IPs/passwords — replaced by env-driven
+`provision_box.sh` + galaxy `init_galaxy.sh`). The jenkins install logic
+itself was upgraded, not removed: java family map (java 8 → distro-tracked
+OpenJDK 21), package repos (2023 signing keys, signed-by), first-boot
+wizard suppression, admin password hash patch, script-console user
+provisioning, update-center plugin installs, nginx reverse proxy +
+self-signed cert flow all remain. Jenkins default floor bumped from the
+2016-era package (jenkins 2.7.x line) to the current LTS 2.580.3 line.
+
 1.2.0
 
 UPD may 2017: Experimental support for CENTOS-7, and potentially other compatible distributions.
@@ -347,3 +408,9 @@ Code licensed under the [BSD 3 clause] (https://opensource.org/licenses/BSD-3-Cl
 Subscribe for roles updates at [FB] (https://www.facebook.com/SoftAsap/)
 
 Join gitter discussion channel at [Gitter](https://gitter.im/softasap)
+
+## Migration notes
+
+### From 1.8.0
+
+- `option_install_java` — removed. Never read by any task (java install is gated by `java_version`); nothing to replace.
