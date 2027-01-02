@@ -1,6 +1,8 @@
 import hudson.model.*
 import hudson.security.*
+{% if ansible_os_family != 'Alpine' %}
 import hudson.tasks.Mailer
+{% endif %}
 
 def userId = "{{item.name}}"
 def password = "{{item.password}}"
@@ -10,10 +12,20 @@ def existingUser = instance.securityRealm.allUsers.find {it.id == userId}
 
 if (existingUser == null) {
     def user = instance.securityRealm.createAccount(userId, password)
+{% if ansible_os_family != 'Alpine' %}
+    // deb/rpm: bundled plugins present — mailer property + explicit READ
     user.addProperty(new Mailer.UserProperty(email));
-
+    // matrix-auth plugin path: grant explicit READ per user
     def strategy = (GlobalMatrixAuthorizationStrategy) instance.getAuthorizationStrategy()
     strategy.add(Hudson.READ, userId)
     instance.setAuthorizationStrategy(strategy)
+{% else %}
+    // alpine: distro package bundles NO plugins — hudson.tasks.Mailer
+    // (mailer plugin) and GlobalMatrixAuthorizationStrategy (matrix-auth
+    // plugin) are both unresolvable (compile errors verified live
+    // 2026-12-30); FullControlOnceLoggedInAuthorizationStrategy grants the
+    // provisioned accounts everything, nothing per-user to set here
+{% endif %}
     instance.save()
 }
+println "USER {{item.name}} PROCESSED"

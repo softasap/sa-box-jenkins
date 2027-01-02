@@ -5,6 +5,14 @@ import hudson.security.*
 def realm = new HudsonPrivateSecurityRealm(false)
 instance.setSecurityRealm(realm)
 
+{% if ansible_os_family == 'Alpine' %}
+// Alpine distro package: no matrix-auth plugin (jenkins_install_plugins is
+// false there) and GlobalMatrixAuthorizationStrategy is not on the
+// classpath (ClassNotFoundException, verified live 2026-12-30). Use the
+// core builtin "logged-in users can do anything" instead — anonymous gets
+// no write access; both provisioned accounts have full control.
+def strategy = new hudson.security.FullControlOnceLoggedInAuthorizationStrategy()
+{% else %}
 def strategy = new hudson.security.GlobalMatrixAuthorizationStrategy()
 
 def existingUser = instance.securityRealm.allUsers.find {it.id == "{{jenkins_admin_user}}"}
@@ -14,7 +22,9 @@ if (existingUser != null) {
 } else {
     strategy.add(Jenkins.ADMINISTER, 'authenticated')
 }
+{% endif %}
 
 instance.setAuthorizationStrategy(strategy)
 
 instance.save()
+println "MATRIX DONE"

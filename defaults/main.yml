@@ -1,63 +1,91 @@
 ---
 # defaults file for sa-box-jenkins
 
-  root_dir: "{{ role_path }}"
-  role_dir: "{{ role_path }}"
+root_dir: "{{ role_path }}"
+role_dir: "{{ role_path }}"
 
-  option_use_pregenerated_pem: true
-  option_serve_over_http: false
+# Jenkins LTS version floor. The legacy role tracked the (2016-era) jenkins
+# package repo blindly; the package repos are alive, so the install stays
+# repo-tracked (`package: name=jenkins`). This pin is the version FLOOR
+# asserted by molecule verify on the deb/rpm paths: verified live 2026-12-30
+# against updates.jenkins.io/stable/latestCore.txt (2.580.3) and the
+# debian-stable Packages index (newest entry 2.580.3). Alpine installs the
+# distro-tracked community package (older LTS line) and gets its own floor
+# (the generic/alpine319 box is actually 3.18-tracked and ships 2.387.3).
+jenkins_version: "2.580.3"
+jenkins_min_version: "2.580.3"
+# Alpine community jenkins is distro-tracked (war + openjdk + openrc
+# subpackage): v3.19 repos ship 2.440.3, v3.18 ships 2.387.3.
+jenkins_alpine_min_version: "2.387.3"
 
-  jenkins_install_dir: /var/lib/jenkins
+# Install the plugin set via the update-center HTTP API. Auto-disabled on
+# Alpine: the distro-tracked core there (2.387.3 on the 3.18-pinned repos
+# of the generic/alpine319 box) cannot load the current rolling update-
+# center plugin versions (current API plugins require core >= 2.479.x —
+# verified live: downloads succeed but every plugin fails to load, see the
+# session note 2026-12-30). Force-enable only if you point Alpine at newer
+# repos with a matching core.
+jenkins_install_plugins: "{{ ansible_os_family != 'Alpine' }}"
 
-  jenkins_java_args: -Djava.awt.headless=true -Djenkins.install.runSetupWizard=false
+jenkins_port: 8080
 
-  jenkins_connection_delay: 5
-  jenkins_connection_retries: 60
-  jenkins_hostname: localhost
+jenkins_install_dir: /var/lib/jenkins
 
-  jenkins_admin_user: admin
-  jenkins_admin_password: Flvby
-  # Admin and deploy users are REQUIRED. Feel free to redefine or amend passwords
+# Wizard suppression + headless. Applied to the distro service config file
+# on first install (legacy JAVA_ARGS mechanism, kept — modern systemd units
+# still source the same per-family config files).
+jenkins_java_args: -Djava.awt.headless=true -Djenkins.install.runSetupWizard=false
 
-  jenkins_users:
-    - {
-      name: "deploy",
-      password: "Ltgkjq",
-      email: "no-reply@localhost"
-      }
+jenkins_connection_delay: 5
+jenkins_connection_retries: 60
+jenkins_hostname: localhost
 
+jenkins_admin_user: admin
+jenkins_admin_password: Flvby
+# Admin and deploy users are REQUIRED. Feel free to redefine or amend passwords
 
-  jenkins_plugins:
-    - bitbucket
-    - bitbucket-pullrequest-builder
-    - blueocean # https://wiki.jenkins-ci.org/display/JENKINS/Blue+Ocean+Plugin 
-    - copyartifact # https://wiki.jenkins-ci.org/display/JENKINS/Copy+Artifact+Plugin
-    - credentials # https://wiki.jenkins-ci.org/display/JENKINS/Credentials+Plugin
-    - environment-script # https://wiki.jenkins-ci.org/display/JENKINS/Environment+Script+Plugin
-    - git
-    - ghprb # https://wiki.jenkins-ci.org/display/JENKINS/GitHub+pull+request+builder+plugin
-#    - greenballs # https://wiki.jenkins-ci.org/display/JENKINS/Green+Balls
-    - hipchat # https://wiki.jenkins-ci.org/display/JENKINS/HipChat+Plugin
-    - junit # https://wiki.jenkins-ci.org/display/JENKINS/JUnit+Plugin
-    - matrix-auth # https://wiki.jenkins-ci.org/display/JENKINS/Matrix+Authorization+Strategy+Plugin
-    - matrix-project #https://wiki.jenkins-ci.org/display/JENKINS/Matrix+Project+Plugin
-    - modernstatus # http://updates.jenkins-ci.org/latest/modernstatus.hpi
-    - parameterized-trigger #https://wiki.jenkins-ci.org/display/JENKINS/Parameterized+Trigger+Plugin
-    - rebuild # https://wiki.jenkins-ci.org/display/JENKINS/Rebuild+Plugin
-    - ssh
-    - slack # https://wiki.jenkins-ci.org/display/JENKINS/Slack+Plugin 
-    - s3 # https://wiki.jenkins-ci.org/display/JENKINS/S3+Plugin
-    - throttle-concurrents #https://wiki.jenkins-ci.org/display/JENKINS/Throttle+Concurrent+Builds+Plugin
+jenkins_users:
+  - {
+    name: "deploy",
+    password: "Ltgkjq",
+    email: "no-reply@localhost"
+    }
 
-  jenkins_url_prefix: ""
+# Plugins installed through the Jenkins update-center HTTP API (crumb +
+# basic auth), idempotent via the installed-plugins check. The legacy
+# default list kept only actively maintained entries (checked live
+# 2026-12-30 on plugins.jenkins.io); hipchat (last release 2018),
+# bitbucket-pullrequest-builder (2019), modernstatus and ghprb (2021) are
+# unmaintained and were dropped from the defaults — see README.
+jenkins_plugins:
+  - bitbucket
+  - blueocean # https://plugins.jenkins.io/blueocean
+  - copyartifact # https://plugins.jenkins.io/copyartifact
+  - credentials # https://plugins.jenkins.io/credentials
+  - environment-script # https://plugins.jenkins.io/environment-script
+  - git
+  - junit # https://plugins.jenkins.io/junit
+  - matrix-auth # https://plugins.jenkins.io/matrix-auth
+  - matrix-project # https://plugins.jenkins.io/matrix-project
+  - parameterized-trigger # https://plugins.jenkins.io/parameterized-trigger
+  - rebuild # https://plugins.jenkins.io/rebuild
+  - ssh
+  - slack # https://plugins.jenkins.io/slack
+  - s3 # https://plugins.jenkins.io/s3
+  - throttle-concurrents # https://plugins.jenkins.io/throttle-concurrents
 
-  jenkins_domain: "vagrant.dev"
-  jenkins_host: "jenkins"
+jenkins_url_prefix: ""
 
-  ssl_key_fqdn:  "{{jenkins_host}}.{{jenkins_domain}}"
-  ssl_key_name:  jenkins_selfsigned
-  ssl_cert_name: jenkins_selfsigned
-  ssl_install_path: /etc/nginx
-  ssl_files:
-    - "{{ssl_key_name}}.key"
-    - "{{ssl_cert_name}}.crt"
+jenkins_domain: "vagrant.dev"
+jenkins_host: "jenkins"
+
+ssl_key_fqdn: "{{ jenkins_host }}.{{ jenkins_domain }}"
+ssl_key_name: jenkins_selfsigned
+ssl_cert_name: jenkins_selfsigned
+ssl_install_path: /etc/nginx
+ssl_files:
+  - "{{ ssl_key_name }}.key"
+  - "{{ ssl_cert_name }}.crt"
+
+option_use_pregenerated_pem: true
+option_serve_over_http: false

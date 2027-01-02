@@ -1,98 +1,157 @@
+---
+# Users are provisioned through the Jenkins script console (groovy over
+# HTTP with crumb + basic auth) — the legacy approach, kept. All tasks run
+# only on first provisioning (deploy user config.xml not yet present), so
+# the flow is idempotent across converge runs. no_log everywhere: the
+# request bodies carry plaintext passwords.
+
+# The plugins flow may restart jenkins (restartRequiredForCompletion); modern
+# Jenkins binds CSRF crumbs to the web session, so the token captured before
+# that restart is dead on arrival — refresh it (no-op when no restart).
+# The refresh runs AFTER the alpine bootstrap below: on a fresh alpine the
+# crumb fetched in main.yml belongs to an anonymous session (realm still
+# None there), and once the bootstrap switches the realm the first admin
+# login rotates the session — an old-session crumb then 403s every
+# subsequent script-console POST. Refreshing here re-authenticates as
+# admin and yields a session-bound crumb on every platform.
+# Modern Jenkins obfuscates user folders (deploy_<hash>) — a plain
+# users/<name>/config.xml stat never matches; use a folder-name pattern.
 - name: Jenkins CI | Check users are provisioned
-  command: test -f {{ jenkins_install_dir }}/users/deploy/config.xml
-  ignore_errors: yes
-  changed_when: False
-  register: jenkins_users_present
-  become: yes
-  become_user: jenkins
+  ansible.builtin.find:
+    paths: "{{ jenkins_install_dir }}/users"
+    patterns: "{{ item.name }}*"
+    file_type: directory
+  with_items: "{{ jenkins_users }}"
+  register: jenkins_users_find
+  changed_when: false
+  become: true
 
-# - name: Jenkins | Create User groovy Script
-#   template: src="{{ role_dir }}/templates/groovy/create-user.groovy.j2" dest="/var/lib/jenkins/create-user.groovy"
-#   when: jenkins_users_present is failed
-#   become: yes
-#   become_user: jenkins
+- name: Jenkins CI | Set users-provisioned fact
+  ansible.builtin.set_fact:
+    jenkins_users_present: "{{ jenkins_users_find.results | map(attribute='files') | map('length') | select('equalto', 0) | list | length == 0 }}"
 
-# - name: Jenkins | Enable global matrix strategy groovy Script
-#   template: src="{{ role_dir }}/templates/groovy/enable-matrix.groovy.j2" dest="/var/lib/jenkins/enable-matrix.groovy"
-#   when: jenkins_users_present is failed
-#   become: yes
-#   become_user: jenkins
+# Alpine-only bootstrap: the wizard is suppressed from first boot on OpenRC
+# (no initialAdminPassword, no wizard-created admin), so without this the
+# enable-matrix script switches the security realm on BEFORE any user
+# exists and every subsequent admin-authenticated POST is redirected to
+# login — provisioning never lands, the restart re-runs each converge and
+# idempotence fails. Verified live 2026-12-30 (whoAmI anonymous,
+# SecurityRealm$None). Uses the main.yml anonymous-session crumb — valid
+# while the realm is still open.
+- name: Jenkins | Bootstrap security realm + admin account (alpine)
+  ansible.builtin.uri:
+    user: "{{ jenkins_admin_user }}"
+    password: "{{ jenkins_admin_password }}"
+    force_basic_auth: true
+    body: "script={{ lookup('template', role_dir + '/templates/groovy/bootstrap-admin.groovy.j2') }}"
+    url: "http://127.0.0.1:{{ jenkins_port }}/scriptText?{{ jenkins_crumb_token }}"
+    method: POST
+    return_content: true
+    status_code: [200, 302]
+    headers:
+      Jenkins-Crumb: "{{ crumb_token.json.crumb }}"
+      Cookie: "{{ crumb_token.set_cookie }}"
+  when:
+    - ansible_os_family == 'Alpine'
+    - jenkins_users is defined and not jenkins_users_present
+  register: jenkins_bootstrap_admin_result
+  changed_when: "'BOOTSTRAP CREATED' in (jenkins_bootstrap_admin_result.content | default(''))"
+  no_log: true
+
+- name: Jenkins | Refresh crumb token (post-plugin-restart)
+  ansible.builtin.uri:
+    user: "{{ jenkins_admin_user }}"
+    password: "{{ jenkins_admin_password }}"
+    force_basic_auth: true
+    url: "http://127.0.0.1:{{ jenkins_port }}/crumbIssuer/api/json"
+    return_content: true
+    status_code: [200, 503]
+  register: crumb_token
+  changed_when: false
+  no_log: true
+  until: crumb_token.status == 200 and crumb_token.content.find('Please wait while Jenkins is getting ready') == -1
+  retries: "{{ jenkins_connection_retries }}"
+  delay: "{{ jenkins_connection_delay }}"
+
+- name: Set crumb token
+  ansible.builtin.set_fact:
+    jenkins_crumb_token: "{{ crumb_token.json.crumbRequestField }}={{ crumb_token.json.crumb }}"
+    jenkins_crumb_token_header: "{{ crumb_token.json.crumbRequestField }}:{{ crumb_token.json.crumb }}"
 
 - name: Jenkins | Wait for script window ready
-  uri:
-    user: admin
+  ansible.builtin.uri:
+    user: "{{ jenkins_admin_user }}"
     password: "{{ jenkins_admin_password }}"
-    force_basic_auth: yes
+    force_basic_auth: true
     body: "script=println 1"
-    url: "http://127.0.0.1:8080/scriptText?{{ jenkins_crumb_token }}"
+    url: "http://127.0.0.1:{{ jenkins_port }}/scriptText?{{ jenkins_crumb_token }}"
     method: POST
     status_code: [200, 302]
     headers:
-      Jenkins-Crumb: '{{ crumb_token.json.crumb }}'
-      Cookie: '{{ crumb_token.set_cookie }}'
-  when: jenkins_users is defined and jenkins_users_present is failed
+      Jenkins-Crumb: "{{ crumb_token.json.crumb }}"
+      Cookie: "{{ crumb_token.set_cookie }}"
+  when: jenkins_users is defined and not jenkins_users_present
   register: script_window_test_result
+  changed_when: false
+  no_log: true
   retries: 5
   until: >
      not (('content' in script_window_test_result)
      and script_window_test_result.content.find("Jenkins is getting ready to work") != -1)
   delay: 10
-  become: yes
-  become_user: jenkins
 
 - name: Prepare template for enable-matrix.groovy
-  set_fact:
-    groovy_enable_matrix_auth_template: "{{ lookup('template', role_dir+'/templates/groovy/enable-matrix.groovy.j2') }}"
-
-- debug: var="groovy_enable_matrix_auth_template"
+  ansible.builtin.set_fact:
+    groovy_enable_matrix_auth_template: "{{ lookup('template', role_dir + '/templates/groovy/enable-matrix.groovy.j2') }}"
+  changed_when: false
 
 - name: Jenkins | Enable global matrix authorization
-  uri:
-    user: admin
+  ansible.builtin.uri:
+    user: "{{ jenkins_admin_user }}"
     password: "{{ jenkins_admin_password }}"
-    force_basic_auth: yes
+    force_basic_auth: true
     body: "script={{ groovy_enable_matrix_auth_template }}"
-    url: "http://127.0.0.1:8080/scriptText?{{ jenkins_crumb_token }}"
+    url: "http://127.0.0.1:{{ jenkins_port }}/scriptText?{{ jenkins_crumb_token }}"
     method: POST
     status_code: [200, 302]
     headers:
-      Jenkins-Crumb: '{{ crumb_token.json.crumb }}'
-      Cookie: '{{ crumb_token.set_cookie }}'
-  when: jenkins_users is defined and jenkins_users_present is failed
+      Jenkins-Crumb: "{{ crumb_token.json.crumb }}"
+      Cookie: "{{ crumb_token.set_cookie }}"
+  when: jenkins_users is defined and not jenkins_users_present
   register: groovy_enable_matrix_auth_result
+  no_log: true
   retries: 3
   delay: 10
-  become: yes
-  become_user: jenkins
-
-- debug: var="groovy_enable_matrix_auth_result"
 
 - name: Jenkins | Create Users
-  uri:
-    user: admin
+  ansible.builtin.uri:
+    user: "{{ jenkins_admin_user }}"
     password: "{{ jenkins_admin_password }}"
-    force_basic_auth: yes
-    body: "script={{ lookup('template', role_dir+'/templates/groovy/create-user.groovy.j2') }}"
-    url: "http://127.0.0.1:8080/scriptText?{{ jenkins_crumb_token }}"
+    force_basic_auth: true
+    body: "script={{ lookup('template', role_dir + '/templates/groovy/create-user.groovy.j2') }}"
+    url: "http://127.0.0.1:{{ jenkins_port }}/scriptText?{{ jenkins_crumb_token }}"
     method: POST
     status_code: [200, 302]
     headers:
-      Jenkins-Crumb: '{{ crumb_token.json.crumb }}'
-      Cookie: '{{ crumb_token.set_cookie }}'
-  with_items: "{{ jenkins_users }}"
-  when: jenkins_users is defined and jenkins_users_present is failed
+      Jenkins-Crumb: "{{ crumb_token.json.crumb }}"
+      Cookie: "{{ crumb_token.set_cookie }}"
+  with_items: "{{ jenkins_users + [{'name': jenkins_admin_user, 'password': jenkins_admin_password, 'email': 'no-reply@localhost'}] }}"
+  when: jenkins_users is defined and not jenkins_users_present
   register: groovy_create_users_result
-  ignore_errors: yes
-  become: yes
-  become_user: jenkins
+  no_log: true
 
-- debug: var="groovy_create_users_result"
+- name: Jenkins | Forced restart after user provisioning
+  ansible.builtin.service:
+    name: jenkins
+    state: restarted
+  when:
+    - not jenkins_users_present
+    - docker_test is not defined
+  become: true
 
-- name: Jenkins | Forced restart
-  service: name=jenkins state=restarted
-  when: jenkins_users_present is failed
-  become: yes
-
-- name: Wait for port 8080 to appear with delay 20 sec
-  wait_for: port=8080 delay=20
-  when: jenkins_users_present is failed
+- name: Wait for port to appear with delay 20 sec
+  ansible.builtin.wait_for:
+    port: "{{ jenkins_port }}"
+    delay: 20
+    timeout: 300
+  when: not jenkins_users_present

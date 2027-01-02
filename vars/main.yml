@@ -1,0 +1,21 @@
+---
+# Internal per-family package maps (do not use directly — override the lazy
+# defaults in defaults/main.yml instead, sa-java precedent).
+#
+# Internal per-family package maps (do not use directly — override the lazy
+# defaults in defaults/main.yml instead, sa-java precedent).
+#
+# Jenkins LTS 2.5xx runs on Java 17 or 21; the flat 21 map works for the
+# current Debian/EL families (Ubuntu noble / Debian trixie ship
+# openjdk-21-jdk — Debian 13 dropped openjdk-17, sa-bamboo lesson; rocky9
+# ships java-21-openjdk-devel, -devel so a CI box also gets javac).
+# Alpine uses the virtual java-jre provider (full JRE — the headless variant
+# lacks libfontmanager.so and Jenkins crashes on boot with
+# UnsatisfiedLinkError, verified live). The generic/alpine319 box pins v3.18
+# repos while reporting 3.19.0, so a version-keyed map would lie: the virtual
+# name lets the distro resolve its own JDK.
+__jenkins_java_packages:
+  Debian: openjdk-21-jdk
+  RedHat: java-21-openjdk-devel
+  Alpine: java-jre
+__jenkins_java_packages_debian: {}

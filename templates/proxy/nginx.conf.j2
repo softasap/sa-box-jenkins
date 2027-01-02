@@ -31,7 +31,7 @@ server {
   }
 
   #ssl config per https://raymii.org/s/tutorials/Strong_SSL_Security_On_nginx.html
-  ssl_protocols TLSv1 TLSv1.1 TLSv1.2;
+  ssl_protocols TLSv1.2 TLSv1.3;
 
   ssl_ciphers "EECDH+ECDSA+AESGCM:EECDH+aRSA+AESGCM:EECDH+ECDSA+SHA256:EECDH+aRSA+SHA256:EECDH+ECDSA+SHA384:EECDH+ECDSA+SHA256:EECDH+aRSA+SHA384:EDH+aRSA+AESGCM:EDH+aRSA+SHA256:EDH+aRSA:EECDH:!aNULL:!eNULL:!MEDIUM:!LOW:!3DES:!MD5:!EXP:!PSK:!SRP:!DSS:!RC4:!SEED";
   ssl_prefer_server_ciphers on;
@@ -46,8 +46,13 @@ server {
   # The handshake is the most CPU-intensive operation, and by default it is re-negotiated on every new/parallel connection.
   # By enabling a cache (of type "shared between all Nginx workers"), we tell the client to re-use the already negotiated state.
   # Further optimization can be achieved by raising keepalive_timeout, but that shouldn't be done unless you serve primarily HTTPS.
+  {# alpine's stock nginx.conf pre-declares ssl_session_cache shared:SSL:2m at
+     the http level — a second declaration with a different size is a fatal
+     nginx emerg there, so the vhost-level cache is deb/rh-only #}
+  {% if ansible_os_family != 'Alpine' %}
   ssl_session_cache    shared:SSL:10m; # a 1mb cache can hold about 4000 sessions, so we can hold 40000 sessions
   ssl_session_timeout  10m;
+  {% endif %}
 
   add_header Strict-Transport-Security max-age=63072000;
   add_header X-Frame-Options DENY;
