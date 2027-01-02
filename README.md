@@ -388,6 +388,9 @@ wizard suppression, admin password hash patch, script-console user
 provisioning, update-center plugin installs, nginx reverse proxy +
 self-signed cert flow all remain. Jenkins default floor bumped from the
 2016-era package (jenkins 2.7.x line) to the current LTS 2.580.3 line.
+Also dropped: the legacy `option_install_java` knob — dead in the legacy
+role (tasks always gated on `java_version is defined`, the knob was never
+read). Java installation remains driven by `java_version`.
 
 1.2.0
 
